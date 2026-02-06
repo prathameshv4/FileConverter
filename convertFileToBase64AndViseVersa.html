@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Base64 File Converter (Browser)</title>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 24px; line-height: 1.35; }
+    textarea { width: 100%; min-height: 160px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; box-sizing: border-box; }
+    .row { display:flex; gap:16px; flex-wrap:wrap; }
+    .card { border:1px solid #ddd; border-radius:12px; padding:16px; flex:1 1 420px; }
+    label { display:block; margin-top:10px; font-weight:600; }
+    input[type="text"] { width:100%; padding:8px; box-sizing: border-box; }
+    button { padding:10px 14px; border-radius:10px; border:1px solid #ccc; cursor:pointer; }
+    button.primary { background:#0b5fff; color:white; border-color:#0b5fff; }
+    small { color:#666; }
+    .meta { margin-top: 8px; color:#333; font-size: 14px; }
+    .ok { color: #0a7a2f; }
+    .warn { color: #9a5a00; }
+    select { padding: 8px; box-sizing: border-box; }
+    .input-row { display: flex; gap: 12px; align-items: flex-start; }
+    .input-row > div { flex: 1; }
+    .input-row label { margin-top: 0; }
+  </style>
+</head>
+<body>
+  <h1>Base64 ↔ File Converter (Runs in Browser)</h1>
+
+  <div class="row">
+    <!-- Encode -->
+    <section class="card">
+      <h2>1) File → Base64</h2>
+      <input id="fileInput" type="file" />
+      <div class="meta" id="encodeMeta"></div>
+
+      <label>
+        Output format:
+        <select id="outputMode">
+          <option value="withFilename">Base64 with Filename (JSON)</option>
+          <option value="dataUrl">Data URL (includes mime header)</option>
+          <option value="raw">Raw Base64 only</option>
+        </select>
+      </label>
+
+      <label>Base64 output</label>
+      <textarea id="base64Out" placeholder="Base64 will appear here..."></textarea>
+
+      <button class="primary" id="copyBtn">Copy</button>
+      <button id="clearEncodeBtn">Clear</button>
+      <p><small class="warn">Note: very large files may be slow because Base64 expands size by ~33%.</small></p>
+    </section>
+
+    <!-- Decode -->
+    <section class="card">
+      <h2>2) Base64 → Download File</h2>
+
+      <label>Paste Base64 (Raw / Data URL / JSON)</label>
+      <textarea id="base64In" placeholder="Paste Base64 here..."></textarea>
+
+      <div class="input-row" style="margin-top:10px;">
+        <div>
+          <label>Filename to download</label>
+          <input id="filename" type="text" placeholder="e.g. document.pdf" />
+        </div>
+        <div>
+          <label>MIME type</label>
+          <select id="mimeSelect">
+            <option value="">Auto-detect from Base64</option>
+            <option value="application/pdf">PDF (application/pdf)</option>
+            <option value="image/png">PNG (image/png)</option>
+            <option value="image/jpeg">JPEG (image/jpeg)</option>
+            <option value="image/gif">GIF (image/gif)</option>
+            <option value="image/svg+xml">SVG (image/svg+xml)</option>
+            <option value="image/webp">WebP (image/webp)</option>
+            <option value="text/plain">Text (text/plain)</option>
+            <option value="text/html">HTML (text/html)</option>
+            <option value="text/css">CSS (text/css)</option>
+            <option value="application/json">JSON (application/json)</option>
+            <option value="application/xml">XML (application/xml)</option>
+            <option value="application/zip">ZIP (application/zip)</option>
+            <option value="application/x-rar-compressed">RAR (application/x-rar-compressed)</option>
+            <option value="application/vnd.ms-excel">Excel XLS (application/vnd.ms-excel)</option>
+            <option value="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">Excel XLSX</option>
+            <option value="application/msword">Word DOC (application/msword)</option>
+            <option value="application/vnd.openxmlformats-officedocument.wordprocessingml.document">Word DOCX</option>
+            <option value="video/mp4">MP4 (video/mp4)</option>
+            <option value="audio/mpeg">MP3 (audio/mpeg)</option>
+            <option value="application/octet-stream">Binary (application/octet-stream)</option>
+            <option value="custom">Custom (enter below)</option>
+          </select>
+        </div>
+      </div>
+
+      <input id="mimeCustom" type="text" placeholder="Enter custom MIME type" style="display:none; margin-top:8px;" />
+
+      <div class="meta" id="decodeMeta"></div>
+
+      <button class="primary" id="downloadBtn">Convert & Download</button>
+      <button id="clearDecodeBtn">Clear</button>
+
+      <p><small>
+        If you paste a <b>Data URL</b> like <code>data:application/pdf;base64,....</code>,
+        the MIME type is auto-detected. If you paste <b>JSON format</b> with filename, it will be auto-filled.
+      </small></p>
+    </section>
+  </div>
+
+<script>
+/**
+ * Utilities
+ */
+
+// Reads a File as Data URL: "data:<mime>;base64,<...>"
+function readFileAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+// Parse input that may be raw base64, a Data URL, or JSON with filename.
+// Returns { base64, mimeFromDataUrl (or ""), isDataUrl, filename (or "") }
+function parseBase64Input(input) {
+  const trimmed = input.trim();
+
+  // Check if it's JSON format with filename
+  if (trimmed.startsWith("{") && trimmed.includes("\"base64\"")) {
+    try {
+      const json = JSON.parse(trimmed);
+      if (json.base64) {
+        return {
+          base64: json.base64.trim(),
+          mimeFromDataUrl: json.mime || "",
+          isDataUrl: false,
+          filename: json.filename || ""
+        };
+      }
+    } catch (e) {
+      // Not valid JSON, continue to other checks
+    }
+  }
+
+  // Data URL format: data:[<mime>][;charset=<...>];base64,<data>
+  if (trimmed.startsWith("data:")) {
+    const commaIdx = trimmed.indexOf(",");
+    if (commaIdx === -1) throw new Error("Invalid Data URL: missing comma.");
+
+    const header = trimmed.slice(5, commaIdx); // after "data:"
+    const dataPart = trimmed.slice(commaIdx + 1);
+
+    // mime is before ';' (if present)
+    const semiIdx = header.indexOf(";");
+    const mime = (semiIdx === -1 ? header : header.slice(0, semiIdx)).trim();
+
+    // Some Data URLs may be urlencoded (not base64). We handle base64 only:
+    if (!header.includes(";base64")) {
+      throw new Error("Data URL is not base64-encoded (missing ';base64').");
+    }
+
+    return { base64: dataPart.trim(), mimeFromDataUrl: mime || "", isDataUrl: true, filename: "" };
+  }
+
+  // Raw base64
+  return { base64: trimmed, mimeFromDataUrl: "", isDataUrl: false, filename: "" };
+}
+
+// Convert base64 string -> Uint8Array
+function base64ToBytes(base64) {
+  // atob expects base64 without whitespace
+  const clean = base64.replace(/\s+/g, "");
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+// Download bytes as a file
+function downloadBytes(bytes, filename, mimeType = "application/octet-stream") {
+  const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename || "download.bin";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+
+/**
+ * UI wiring
+ */
+const fileInput = document.getElementById("fileInput");
+const base64Out = document.getElementById("base64Out");
+const outputMode = document.getElementById("outputMode");
+const encodeMeta = document.getElementById("encodeMeta");
+const copyBtn = document.getElementById("copyBtn");
+const clearEncodeBtn = document.getElementById("clearEncodeBtn");
+
+const base64In = document.getElementById("base64In");
+const filename = document.getElementById("filename");
+const mimeSelect = document.getElementById("mimeSelect");
+const mimeCustom = document.getElementById("mimeCustom");
+const decodeMeta = document.getElementById("decodeMeta");
+const downloadBtn = document.getElementById("downloadBtn");
+const clearDecodeBtn = document.getElementById("clearDecodeBtn");
+
+// Show/hide custom MIME input
+mimeSelect.addEventListener("change", () => {
+  if (mimeSelect.value === "custom") {
+    mimeCustom.style.display = "block";
+  } else {
+    mimeCustom.style.display = "none";
+  }
+});
+
+// Encode: File -> Base64
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files?.[0];
+  if (!file) return;
+
+  encodeMeta.textContent = "Reading file...";
+  encodeMeta.className = "meta";
+
+  try {
+    const dataUrl = await readFileAsDataURL(file);
+
+    if (outputMode.value === "dataUrl") {
+      base64Out.value = dataUrl;
+    } else if (outputMode.value === "withFilename") {
+      // JSON format with filename
+      const base64Only = dataUrl.split(",")[1] || "";
+      const jsonOutput = {
+        filename: file.name,
+        mime: file.type || "application/octet-stream",
+        base64: base64Only
+      };
+      base64Out.value = JSON.stringify(jsonOutput, null, 2);
+    } else {
+      // Raw base64: everything after the first comma
+      base64Out.value = dataUrl.split(",")[1] || "";
+    }
+
+    encodeMeta.textContent =
+      `✅ Loaded: ${file.name} | type: ${file.type || "unknown"} | size: ${file.size.toLocaleString()} bytes`;
+    encodeMeta.className = "meta ok";
+  } catch (e) {
+    encodeMeta.textContent = "❌ Error: " + (e?.message || String(e));
+    encodeMeta.className = "meta warn";
+  }
+});
+
+// If output mode changes, re-encode if a file is selected
+outputMode.addEventListener("change", () => {
+  if (fileInput.files?.[0]) fileInput.dispatchEvent(new Event("change"));
+});
+
+// Copy base64 output
+copyBtn.addEventListener("click", async () => {
+  const text = base64Out.value;
+  if (!text) return;
+
+  try {
+    await navigator.clipboard.writeText(text);
+    encodeMeta.textContent = "✅ Copied to clipboard";
+    encodeMeta.className = "meta ok";
+  } catch {
+    // Fallback
+    base64Out.select();
+    document.execCommand("copy");
+    encodeMeta.textContent = "✅ Copied (fallback)";
+    encodeMeta.className = "meta ok";
+  }
+});
+
+clearEncodeBtn.addEventListener("click", () => {
+  base64Out.value = "";
+  fileInput.value = "";
+  encodeMeta.textContent = "";
+});
+
+// Decode: Base64 -> File download
+// Auto-fill filename and MIME when pasting Base64 with metadata
+base64In.addEventListener("input", () => {
+  const input = base64In.value.trim();
+  if (!input) return;
+
+  try {
+    const parsed = parseBase64Input(input);
+    
+    // Auto-fill filename if available
+    if (parsed.filename) {
+      filename.value = parsed.filename;
+    }
+    
+    // Auto-fill MIME if available
+    if (parsed.mimeFromDataUrl) {
+      // Try to find matching option in dropdown
+      const foundOption = Array.from(mimeSelect.options).find(opt => opt.value === parsed.mimeFromDataUrl);
+      if (foundOption) {
+        mimeSelect.value = parsed.mimeFromDataUrl;
+        mimeCustom.style.display = "none";
+      } else {
+        // Use custom option
+        mimeSelect.value = "custom";
+        mimeCustom.value = parsed.mimeFromDataUrl;
+        mimeCustom.style.display = "block";
+      }
+    }
+  } catch (e) {
+    // Ignore parsing errors during input
+  }
+});
+
+downloadBtn.addEventListener("click", () => {
+  decodeMeta.textContent = "";
+  decodeMeta.className = "meta";
+
+  const input = base64In.value;
+  if (!input.trim()) {
+    decodeMeta.textContent = "⚠️ Paste Base64 first.";
+    decodeMeta.className = "meta warn";
+    return;
+  }
+
+  try {
+    const { base64, mimeFromDataUrl, isDataUrl, filename: parsedFilename } = parseBase64Input(input);
+    const bytes = base64ToBytes(base64);
+
+    // Determine MIME type
+    let finalMime = mimeFromDataUrl || "application/octet-stream";
+    if (mimeSelect.value === "custom" && mimeCustom.value.trim()) {
+      finalMime = mimeCustom.value.trim();
+    } else if (mimeSelect.value && mimeSelect.value !== "custom") {
+      finalMime = mimeSelect.value;
+    }
+
+    // Determine filename
+    const finalName = (filename.value || parsedFilename || "download.bin").trim();
+
+    downloadBytes(bytes, finalName, finalMime);
+
+    decodeMeta.textContent =
+      `✅ Decoded ${bytes.length.toLocaleString()} bytes` +
+      (isDataUrl ? ` | MIME detected: ${mimeFromDataUrl || "unknown"}` : "") +
+      (parsedFilename ? ` | Filename: ${parsedFilename}` : "");
+    decodeMeta.className = "meta ok";
+  } catch (e) {
+    decodeMeta.textContent = "❌ Error: " + (e?.message || String(e));
+    decodeMeta.className = "meta warn";
+  }
+});
+
+clearDecodeBtn.addEventListener("click", () => {
+  base64In.value = "";
+  decodeMeta.textContent = "";
+});
+</script>
+</body>
+</html>
